@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
+  AlertCircle,
   ArrowLeft,
   Building2,
   CheckCircle2,
@@ -14,6 +15,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  X,
 } from "lucide-react";
 
 export default function RestaurantRegisterPage() {
@@ -30,6 +32,22 @@ export default function RestaurantRegisterPage() {
   const [nagadNumber, setNagadNumber] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showError = (msg: string) => {
+    setError(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setError(""), 5000);
+  };
+
+  const dismissError = () => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setError("");
+  };
+
+  useEffect(() => () => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+  }, []);
 
   // /register?mode=login opens the sign-in tab (used by the dashboard redirect).
   useEffect(() => {
@@ -50,7 +68,7 @@ export default function RestaurantRegisterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
+    dismissError();
     setLoading(true);
     try {
       const res = await fetch(mode === "LOGIN" ? "/api/auth/login" : "/api/auth/register", {
@@ -74,20 +92,39 @@ export default function RestaurantRegisterPage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || "Failed to authenticate");
+        showError(data.error || "Failed to authenticate");
         setLoading(false);
         return;
       }
       router.push("/dashboard");
       router.refresh();
     } catch {
-      setError("Network error occurred. Please try again.");
+      showError("Network error occurred. Please try again.");
       setLoading(false);
     }
   };
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-4 sm:p-8">
+      {error && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed top-4 right-4 left-4 sm:left-auto z-50 flex items-start gap-2.5 rounded-2xl bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-2xl border border-red-500/50 sm:max-w-sm"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0 text-red-400 mt-0.5" />
+          <span className="flex-1 leading-relaxed">{error}</span>
+          <button
+            type="button"
+            onClick={dismissError}
+            aria-label="Dismiss"
+            className="shrink-0 rounded-md p-0.5 text-slate-400 hover:text-white hover:bg-white/10 transition"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       <div className="mx-auto w-full max-w-5xl">
         <div className="flex items-center justify-between">
           <Link
@@ -167,12 +204,6 @@ export default function RestaurantRegisterPage() {
                 Existing Restaurant Login
               </button>
             </div>
-
-            {error && (
-              <div className="mb-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">
-                {error}
-              </div>
-            )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
               {mode === "REGISTER" ? (
