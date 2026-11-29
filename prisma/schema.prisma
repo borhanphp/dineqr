@@ -1,0 +1,163 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  // Pooled connection used by the app at runtime (serverless-safe).
+  url       = env("DATABASE_URL")
+  // Direct (non-pooled) connection used by `prisma migrate`. Locally both can be the same URL.
+  directUrl = env("DIRECT_URL")
+}
+
+model Restaurant {
+  id                      String           @id @default(cuid())
+  name                    String
+  slug                    String           @unique
+  description             String?
+  address                 String?
+  phone                   String?
+  email                   String           @unique
+  passwordHash            String
+  currency                String           @default("BDT")
+  vatPercentage           Float            @default(5.0)
+  serviceChargePercentage Float            @default(5.0)
+  wifiName                String?
+  wifiPassword            String?
+  paymentConfig           Json             @default("{}")
+  orderSeq                Int              @default(1040)
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
+  categories              Category[]
+  menuItems               MenuItem[]
+  tables                  DiningTable[]
+  sessions                TableSession[]
+  orders                  Order[]
+  serviceRequests         ServiceRequest[]
+}
+
+model Category {
+  id           String     @id @default(cuid())
+  restaurantId String
+  name         String
+  icon         String     @default("utensils")
+  sortOrder    Int        @default(0)
+  createdAt    DateTime   @default(now())
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  menuItems    MenuItem[]
+}
+
+model MenuItem {
+  id              String     @id @default(cuid())
+  restaurantId    String
+  categoryId      String
+  name            String
+  description     String
+  price           Float
+  imageUrl        String
+  isAvailable     Boolean    @default(true)
+  isPopular       Boolean    @default(false)
+  isSpicy         Boolean    @default(false)
+  prepTimeMinutes Int        @default(15)
+  dietaryTags     Json       @default("[]")
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  restaurant      Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  category        Category   @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+}
+
+model DiningTable {
+  id              String         @id @default(cuid())
+  restaurantId    String
+  tableNumber     String
+  displayName     String
+  capacity        Int            @default(4)
+  zone            String         @default("Main Dining")
+  status          String         @default("AVAILABLE") // AVAILABLE | OCCUPIED | BILL_REQUESTED
+  activeSessionId String?
+  // Secret embedded in the printed QR code. Required for ordering, calling a waiter or paying,
+  // so that someone who merely guesses a table URL cannot act on that table.
+  qrToken         String         @unique @default(uuid())
+  createdAt       DateTime       @default(now())
+  restaurant      Restaurant     @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  sessions        TableSession[]
+
+  @@unique([restaurantId, tableNumber])
+}
+
+model TableSession {
+  id                  String      @id @default(cuid())
+  restaurantId        String
+  tableId             String
+  tableNumber         String
+  customerName        String?
+  customerPhone       String?
+  guestCount          Int         @default(2)
+  status              String      @default("ACTIVE") // ACTIVE | BILL_REQUESTED | PAID | CLOSED
+  subtotal            Float       @default(0)
+  vatAmount           Float       @default(0)
+  serviceChargeAmount Float       @default(0)
+  tipAmount           Float       @default(0)
+  discountAmount      Float       @default(0)
+  totalAmount         Float       @default(0)
+  paidAmount          Float       @default(0)
+  paymentMethod       String?     // BKASH | NAGAD | ROCKET | UPAY | BANGLA_QR | SSLCOMMERZ_CARD | CASH
+  paymentTrxId        String?
+  paymentSplitCount   Int         @default(1)
+  startedAt           DateTime    @default(now())
+  paidAt              DateTime?
+  restaurant          Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  table               DiningTable @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  orders              Order[]
+
+  @@index([restaurantId, status])
+}
+
+model Order {
+  id           String       @id @default(cuid())
+  orderNumber  String
+  restaurantId String
+  sessionId    String
+  tableNumber  String
+  roundNumber  Int          @default(1)
+  status       String       @default("PENDING") // PENDING | PREPARING | READY | SERVED | CANCELLED
+  specialNote  String?
+  subtotal     Float
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  restaurant   Restaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  session      TableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  items        OrderItem[]
+
+  @@unique([restaurantId, orderNumber])
+  @@index([restaurantId, createdAt])
+  @@index([sessionId])
+}
+
+model OrderItem {
+  id         String  @id @default(cuid())
+  orderId    String
+  menuItemId String
+  name       String
+  price      Float
+  quantity   Int
+  spiceLevel String?
+  notes      String?
+  order      Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model ServiceRequest {
+  id           String     @id @default(cuid())
+  restaurantId String
+  tableNumber  String
+  sessionId    String?
+  type         String     // CALL_WAITER | WATER | CUTLERY_NAPKINS | CLEAN_TABLE | BRING_BILL | CUSTOM
+  message      String
+  status       String     @default("PENDING") // PENDING | ACKNOWLEDGED | RESOLVED
+  createdAt    DateTime   @default(now())
+  resolvedAt   DateTime?
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, status])
+}
+
