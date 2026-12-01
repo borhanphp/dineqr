@@ -24,6 +24,9 @@ body {
 }
 
 @media print {
+  body {
+    background: #fff;
+  }
   .no-print {
     display: none !important;
   }

@@ -27,6 +27,8 @@ interface BangladeshPaymentModalProps {
   tipAmount: number;
   restaurant: Restaurant;
   tableNumber: string;
+  /** Overrides "Table X" in the header, e.g. "Pickup order" for online orders. */
+  contextLabel?: string;
   onConfirmPayment: (details: {
     paymentMethod: PaymentMethodType;
     customerPhone?: string;
@@ -44,8 +46,10 @@ export default function BangladeshPaymentModal({
   tipAmount,
   restaurant,
   tableNumber,
+  contextLabel,
   onConfirmPayment,
 }: BangladeshPaymentModalProps) {
+  const orderLabel = contextLabel ?? `Table ${tableNumber}`;
   const [step, setStep] = useState<"ACCOUNT" | "OTP" | "PIN" | "PROCESSING">(
     "ACCOUNT"
   );
@@ -234,7 +238,7 @@ export default function BangladeshPaymentModal({
             <div>
               <p className="text-xs text-white/80 font-medium">{restaurant.name}</p>
               <p className="text-[11px] text-white/70">
-                Table {tableNumber} • Merchant: {currentBrand.merchantNo}
+                {orderLabel} • Merchant: {currentBrand.merchantNo}
               </p>
             </div>
             <div className="text-right">
@@ -269,7 +273,7 @@ export default function BangladeshPaymentModal({
                 Verifying Transaction...
               </h4>
               <p className="mt-1 text-xs text-slate-500">
-                Connecting with {currentBrand.title} & updating Table {tableNumber} bill
+                Connecting with {currentBrand.title} & updating {orderLabel} bill
               </p>
             </div>
           ) : isMfs ? (

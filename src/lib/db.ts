@@ -4,10 +4,16 @@ import { z } from "zod";
 import { prisma } from "./prisma";
 import { HttpError } from "./http";
 import { hashPassword, verifyPassword } from "./auth";
-import type { OrderStatus, PaymentGatewayConfig, PaymentMethodType } from "./types";
+import type {
+  OnlineOrderStatus,
+  OrderStatus,
+  PaymentGatewayConfig,
+  PaymentMethodType,
+} from "./types";
 import type {
   menuItemCreateSchema,
   menuItemUpdateSchema,
+  onlineOrderSchema,
   placeOrderSchema,
   registerSchema,
   settingsSchema,
@@ -69,7 +75,20 @@ const publicRestaurantSelect = {
   wifiPassword: true,
   paymentConfig: true,
   createdAt: true,
+  pickupEnabled: true,
+  deliveryEnabled: true,
+  onlineOrdersPaused: true,
+  deliveryFee: true,
+  deliveryMinOrder: true,
+  freeDeliveryAbove: true,
+  deliveryAreaNote: true,
+  pickupEtaMinutes: true,
+  deliveryEtaMinutes: true,
 } satisfies Prisma.RestaurantSelect;
+
+/** What people ordering from outside may see: no Wi-Fi password, since they are not on site. */
+const { wifiName: _wifiName, wifiPassword: _wifiPassword, ...storefrontRestaurantSelect } =
+  publicRestaurantSelect;
 
 const ownerRestaurantSelect = {
   ...publicRestaurantSelect,
@@ -94,6 +113,13 @@ const sessionWithOrdersInclude = {
 } satisfies Prisma.TableSessionInclude;
 
 const OPEN_SESSION_STATUSES = ["ACTIVE", "BILL_REQUESTED"];
+
+const OPEN_ONLINE_STATUSES: OnlineOrderStatus[] = [
+  "PENDING",
+  "PREPARING",
+  "READY",
+  "OUT_FOR_DELIVERY",
+];
 
 const PAYMENT_METHOD_FLAG: Record<PaymentMethodType, keyof PaymentGatewayConfig> = {
   BKASH: "bkashEnabled",
@@ -130,6 +156,10 @@ function slugify(value: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 60);
+}
+
+function newTrxId(method: PaymentMethodType): string {
+  return `${TRX_PREFIX[method]}${randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase()}`;
 }
 
 function tokensMatch(a: string, b: string): boolean {
@@ -195,7 +225,16 @@ function isUniqueViolation(err: unknown, field?: string): boolean {
 
 export async function listPublicRestaurants() {
   return prisma.restaurant.findMany({
-    select: { id: true, name: true, slug: true, description: true, address: true },
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      description: true,
+      address: true,
+      pickupEnabled: true,
+      deliveryEnabled: true,
+      onlineOrdersPaused: true,
+    },
     orderBy: { createdAt: "asc" },
   });
 }
@@ -352,7 +391,7 @@ export async function getDashboardData(restaurantId: string) {
     OR: [{ status: { in: OPEN_SESSION_STATUSES } }, { startedAt: { gte: startOfDay } }],
   };
 
-  const [categories, menuItems, tables, sessions, orders, serviceRequests] = await Promise.all([
+  const [categories, menuItems, tables, sessions, orders, serviceRequests, onlineOrders] = await Promise.all([
     prisma.category.findMany({ where: { restaurantId }, orderBy: { sortOrder: "asc" } }),
     prisma.menuItem.findMany({ where: { restaurantId }, orderBy: { createdAt: "asc" } }),
     prisma.diningTable.findMany({ where: { restaurantId }, orderBy: { createdAt: "asc" } }),
@@ -373,9 +412,28 @@ export async function getDashboardData(restaurantId: string) {
       },
       orderBy: { createdAt: "desc" },
     }),
+    // Open pickup/delivery orders plus everything placed today.
+    prisma.onlineOrder.findMany({
+      where: {
+        restaurantId,
+        OR: [{ status: { in: OPEN_ONLINE_STATUSES } }, { createdAt: { gte: startOfDay } }],
+      },
+      include: { items: true },
+      omit: { trackingToken: true },
+      orderBy: { createdAt: "desc" },
+    }),
   ]);
 
-  return { restaurant, categories, menuItems, tables, sessions, orders, serviceRequests };
+  return {
+    restaurant,
+    categories,
+    menuItems,
+    tables,
+    sessions,
+    orders,
+    serviceRequests,
+    onlineOrders,
+  };
 }
 
 export async function updateRestaurantSettings(
@@ -691,7 +749,7 @@ async function settleSession(tx: Tx, sessionId: string, method: PaymentMethodTyp
   if (session.totalAmount <= 0) throw new HttpError(409, "There is nothing to pay on this tab yet.");
 
   const now = new Date();
-  const trxId = `${TRX_PREFIX[method]}${randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase()}`;
+  const trxId = newTrxId(method);
 
   await tx.order.updateMany({
     where: { sessionId, status: { not: "CANCELLED" } },
@@ -875,4 +933,271 @@ export async function deleteDiningTable(restaurantId: string, tableId: string) {
     throw new HttpError(409, `Table ${table.tableNumber} has an open tab. Settle it before deleting.`);
   }
   await prisma.diningTable.delete({ where: { id: tableId } });
+}
+
+// ---------------------------------------------------------------------------
+// Online ordering: pickup & delivery for guests outside the restaurant
+// ---------------------------------------------------------------------------
+
+/** Each customer may have at most this many unfinished orders at one restaurant. */
+const MAX_OPEN_ORDERS_PER_PHONE = 3;
+
+/** Allowed status moves. Anything not listed (e.g. COMPLETED -> PENDING) is refused. */
+const ONLINE_TRANSITIONS: Record<OnlineOrderStatus, OnlineOrderStatus[]> = {
+  PENDING: ["PREPARING", "REJECTED", "CANCELLED"],
+  PREPARING: ["READY", "CANCELLED"],
+  READY: ["OUT_FOR_DELIVERY", "COMPLETED", "CANCELLED"],
+  OUT_FOR_DELIVERY: ["COMPLETED", "CANCELLED"],
+  COMPLETED: [],
+  REJECTED: [],
+  CANCELLED: [],
+};
+
+const onlineOrderCustomerOmit = { trackingToken: true } satisfies Prisma.OnlineOrderOmit;
+
+/** Stores phone numbers in one shape, so "017-1234 5678" and "01712345678" count as the same customer. */
+function normalizePhone(value: string): string {
+  return value.replace(/[\s-]/g, "");
+}
+
+function onlineOrderingOpen(r: {
+  onlineOrdersPaused: boolean;
+  pickupEnabled: boolean;
+  deliveryEnabled: boolean;
+}) {
+  return !r.onlineOrdersPaused && (r.pickupEnabled || r.deliveryEnabled);
+}
+
+/** Public menu and ordering rules for the pickup/delivery page. */
+export async function getStorefront(slug: string) {
+  const restaurant = await prisma.restaurant.findUnique({
+    where: { slug },
+    select: storefrontRestaurantSelect,
+  });
+  if (!restaurant) throw new HttpError(404, "Restaurant not found");
+
+  const [categories, menuItems] = await Promise.all([
+    prisma.category.findMany({ where: { restaurantId: restaurant.id }, orderBy: { sortOrder: "asc" } }),
+    prisma.menuItem.findMany({ where: { restaurantId: restaurant.id }, orderBy: { createdAt: "asc" } }),
+  ]);
+
+  return { restaurant, categories, menuItems, acceptingOrders: onlineOrderingOpen(restaurant) };
+}
+
+export async function placeOnlineOrder(input: z.infer<typeof onlineOrderSchema>) {
+  const customerPhone = normalizePhone(input.customerPhone);
+
+  return transaction(async (tx) => {
+    const restaurant = await tx.restaurant.findUnique({ where: { slug: input.slug } });
+    if (!restaurant) throw new HttpError(404, "Restaurant not found");
+
+    if (restaurant.onlineOrdersPaused) {
+      throw new HttpError(409, `${restaurant.name} is not taking online orders right now. Please try again later.`);
+    }
+    const isDelivery = input.fulfillmentType === "DELIVERY";
+    if (isDelivery && !restaurant.deliveryEnabled) {
+      throw new HttpError(400, `${restaurant.name} does not offer delivery. Please choose pickup.`);
+    }
+    if (!isDelivery && !restaurant.pickupEnabled) {
+      throw new HttpError(400, `${restaurant.name} does not offer pickup orders.`);
+    }
+
+    const config = restaurant.paymentConfig as Partial<PaymentGatewayConfig>;
+    if (config[PAYMENT_METHOD_FLAG[input.paymentMethod]] === false) {
+      throw new HttpError(400, "This payment method is not accepted by the restaurant.");
+    }
+
+    // Stops one number from flooding the kitchen with orders.
+    const openForPhone = await tx.onlineOrder.count({
+      where: { restaurantId: restaurant.id, customerPhone, status: { in: OPEN_ONLINE_STATUSES } },
+    });
+    if (openForPhone >= MAX_OPEN_ORDERS_PER_PHONE) {
+      throw new HttpError(
+        429,
+        "You already have several orders in progress here. Please wait for them to finish or call the restaurant."
+      );
+    }
+
+    // Prices and names always come from the database, never from the client.
+    const ids = [...new Set(input.items.map((i) => i.menuItemId))];
+    const dishes = await tx.menuItem.findMany({
+      where: { id: { in: ids }, restaurantId: restaurant.id },
+    });
+    const dishById = new Map(dishes.map((d) => [d.id, d]));
+    for (const id of ids) {
+      const dish = dishById.get(id);
+      if (!dish) throw new HttpError(400, "One of the dishes in your cart is no longer on the menu.");
+      if (!dish.isAvailable) throw new HttpError(409, `${dish.name} has just sold out. Please remove it.`);
+    }
+
+    const lines = input.items.map((it) => {
+      const dish = dishById.get(it.menuItemId)!;
+      return {
+        menuItemId: dish.id,
+        name: dish.name,
+        price: dish.price,
+        quantity: it.quantity,
+        spiceLevel: it.spiceLevel || "Regular",
+        notes: it.notes || "",
+      };
+    });
+    const subtotal = lines.reduce((sum, l) => sum + l.price * l.quantity, 0);
+
+    if (isDelivery && subtotal < restaurant.deliveryMinOrder) {
+      throw new HttpError(
+        400,
+        `The minimum order for delivery is ৳${restaurant.deliveryMinOrder.toLocaleString()}. Please add a little more.`
+      );
+    }
+
+    // Takeaway pays VAT but no dine-in service charge.
+    const vatAmount = Math.round((subtotal * restaurant.vatPercentage) / 100);
+    const freeDelivery = restaurant.freeDeliveryAbove > 0 && subtotal >= restaurant.freeDeliveryAbove;
+    const deliveryFee = isDelivery && !freeDelivery ? Math.round(restaurant.deliveryFee) : 0;
+    const totalAmount = subtotal + vatAmount + deliveryFee;
+
+    // Online methods are SIMULATED, like table payments, until real gateway
+    // verification (roadmap step 2) replaces this with an IPN callback.
+    const paidNow = input.paymentMethod !== "CASH";
+    const now = new Date();
+
+    const { orderSeq } = await tx.restaurant.update({
+      where: { id: restaurant.id },
+      data: { orderSeq: { increment: 1 } },
+      select: { orderSeq: true },
+    });
+
+    return tx.onlineOrder.create({
+      data: {
+        orderNumber: `${isDelivery ? "DL" : "PU"}-${orderSeq}`,
+        restaurantId: restaurant.id,
+        fulfillmentType: input.fulfillmentType,
+        customerName: input.customerName,
+        customerPhone,
+        deliveryAddress: isDelivery ? input.deliveryAddress : null,
+        deliveryNote: isDelivery ? input.deliveryNote || null : null,
+        specialNote: input.specialNote || null,
+        subtotal,
+        vatAmount,
+        deliveryFee,
+        totalAmount,
+        paymentMethod: input.paymentMethod,
+        paymentStatus: paidNow ? "PAID" : "UNPAID",
+        paymentTrxId: paidNow ? newTrxId(input.paymentMethod) : null,
+        paidAt: paidNow ? now : null,
+        items: { create: lines },
+      },
+      include: { items: true },
+    });
+  });
+}
+
+/** Customer tracking view. The tracking token is the customer's proof that the order is theirs. */
+export async function getOnlineOrderForCustomer(orderId: string, token: string) {
+  const order = await prisma.onlineOrder.findUnique({
+    where: { id: orderId },
+    include: {
+      items: true,
+      restaurant: { select: { name: true, slug: true, phone: true, address: true, vatPercentage: true } },
+    },
+  });
+  if (!order || !tokensMatch(token, order.trackingToken)) {
+    throw new HttpError(404, "We couldn't find that order. Please use the link you got after ordering.");
+  }
+  const { trackingToken: _t, restaurant, ...rest } = order;
+  return { order: rest, restaurant };
+}
+
+/** Customers may cancel only while the restaurant has not accepted the order yet. */
+export async function cancelOnlineOrderByCustomer(orderId: string, token: string) {
+  return transaction(async (tx) => {
+    const order = await tx.onlineOrder.findUnique({ where: { id: orderId } });
+    if (!order || !tokensMatch(token, order.trackingToken)) {
+      throw new HttpError(404, "We couldn't find that order.");
+    }
+    // Conditional update, so a cancel cannot race the restaurant accepting it.
+    const { count } = await tx.onlineOrder.updateMany({
+      where: { id: orderId, status: "PENDING" },
+      data: { status: "CANCELLED", rejectionReason: "Cancelled by customer" },
+    });
+    if (count === 0) {
+      throw new HttpError(
+        409,
+        "The restaurant has already started on this order, so it can't be cancelled online. Please call them."
+      );
+    }
+    return tx.onlineOrder.findUniqueOrThrow({
+      where: { id: orderId },
+      include: { items: true },
+      omit: onlineOrderCustomerOmit,
+    });
+  });
+}
+
+/** Restaurant staff move an online order through its stages. */
+export async function updateOnlineOrderStatus(
+  restaurantId: string,
+  input: {
+    orderId: string;
+    status: OnlineOrderStatus;
+    rejectionReason?: string;
+    etaMinutes?: number;
+  }
+) {
+  return transaction(async (tx) => {
+    const order = await tx.onlineOrder.findFirst({
+      where: { id: input.orderId, restaurantId },
+      include: { restaurant: { select: { pickupEtaMinutes: true, deliveryEtaMinutes: true } } },
+    });
+    if (!order) throw new HttpError(404, "Order not found");
+
+    const from = order.status as OnlineOrderStatus;
+    const to = input.status;
+    const isDelivery = order.fulfillmentType === "DELIVERY";
+    if (!ONLINE_TRANSITIONS[from].includes(to)) {
+      throw new HttpError(409, `Order ${order.orderNumber} can't move from ${from} to ${to}.`);
+    }
+    if (to === "OUT_FOR_DELIVERY" && !isDelivery) {
+      throw new HttpError(400, "Pickup orders are not sent out for delivery.");
+    }
+    if (to === "COMPLETED" && from === "READY" && isDelivery) {
+      throw new HttpError(409, "Mark the order as out for delivery first.");
+    }
+
+    const now = new Date();
+    const data: Prisma.OnlineOrderUpdateManyMutationInput = { status: to };
+
+    if (to === "PREPARING") {
+      const eta =
+        input.etaMinutes ??
+        (isDelivery ? order.restaurant.deliveryEtaMinutes : order.restaurant.pickupEtaMinutes);
+      data.acceptedAt = now;
+      data.estimatedReadyAt = new Date(now.getTime() + eta * 60_000);
+    }
+    if (to === "REJECTED" || to === "CANCELLED") {
+      data.rejectionReason = input.rejectionReason || null;
+    }
+    if (to === "COMPLETED") {
+      data.completedAt = now;
+      // Handing over the food means the cash was collected at the counter or door.
+      if (order.paymentStatus !== "PAID") {
+        data.paymentStatus = "PAID";
+        data.paidAt = now;
+        data.paymentTrxId = newTrxId(order.paymentMethod as PaymentMethodType);
+      }
+    }
+
+    // Conditional on the status we validated against, so two staff tapping at once can't skip a step.
+    const { count } = await tx.onlineOrder.updateMany({
+      where: { id: order.id, status: from },
+      data,
+    });
+    if (count === 0) throw new HttpError(409, "This order was just updated by someone else. Please refresh.");
+
+    return tx.onlineOrder.findUniqueOrThrow({
+      where: { id: order.id },
+      include: { items: true },
+      omit: onlineOrderCustomerOmit,
+    });
+  });
 }

@@ -5,30 +5,30 @@ import Link from "next/link";
 import QRCode from "qrcode";
 import {
   BellRing,
+  Bike,
   LogOut,
   CheckCircle2,
   ChefHat,
-  Clock,
-  CreditCard,
+  Copy,
   Download,
   ExternalLink,
-  Flame,
-  Plus,
+  MapPin,
+  Phone,
   Printer,
   QrCode,
-  Receipt,
   RefreshCw,
   Settings,
-  Sparkles,
+  ShoppingBag,
+  Store,
   Trash2,
   Utensils,
-  Users,
-  Wifi,
 } from "lucide-react";
 import {
   Category,
   DiningTable,
   MenuItem,
+  OnlineOrder,
+  OnlineOrderStatus,
   Order,
   OrderStatus,
   Restaurant,
@@ -36,6 +36,35 @@ import {
   TableSession,
 } from "@/lib/types";
 import { usePolling } from "@/lib/use-polling";
+
+const OPEN_ONLINE_STATUSES: OnlineOrderStatus[] = ["PENDING", "PREPARING", "READY", "OUT_FOR_DELIVERY"];
+
+/** Short two-tone chime for a new online order. Browsers allow it after the first click on the page. */
+function playNewOrderChime() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [880, 1320].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = freq;
+      osc.type = "sine";
+      const start = ctx.currentTime + i * 0.18;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.3, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.16);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.17);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 800);
+  } catch {
+    // Sound is a nice-to-have; the badge and toast still show the new order.
+  }
+}
 
 /** Customer URL for a table, including the secret token printed in its QR code. */
 function tablePathFor(slug: string, tbl: DiningTable) {
@@ -51,11 +80,18 @@ function DashboardContent() {
   const [sessions, setSessions] = useState<TableSession[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [serviceRequests, setServiceRequests] = useState<ServiceRequest[]>([]);
+  const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<
-    "ORDERS" | "TABLES" | "MENU" | "REQUESTS" | "SETTINGS"
+    "ORDERS" | "ONLINE" | "TABLES" | "MENU" | "REQUESTS" | "SETTINGS"
   >("ORDERS");
+
+  // Online ordering: reject-with-reason form per order, and new-order detection.
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const knownPendingIds = useRef<Set<string> | null>(null);
+  const [onlineOrderQr, setOnlineOrderQr] = useState("");
 
   // QR Data URLs map by tableNumber
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
@@ -88,6 +124,17 @@ function DashboardContent() {
   const [banglaQrId, setBanglaQrId] = useState("");
   const [sslStoreId, setSslStoreId] = useState("");
 
+  // Online ordering settings
+  const [pickupEnabled, setPickupEnabled] = useState(true);
+  const [deliveryEnabled, setDeliveryEnabled] = useState(false);
+  const [onlinePaused, setOnlinePaused] = useState(false);
+  const [deliveryFee, setDeliveryFee] = useState("60");
+  const [deliveryMinOrder, setDeliveryMinOrder] = useState("0");
+  const [freeDeliveryAbove, setFreeDeliveryAbove] = useState("0");
+  const [deliveryAreaNote, setDeliveryAreaNote] = useState("");
+  const [pickupEta, setPickupEta] = useState("20");
+  const [deliveryEta, setDeliveryEta] = useState("45");
+
   const [toast, setToast] = useState<string | null>(null);
 
   const notify = (msg: string) => {
@@ -116,6 +163,25 @@ function DashboardContent() {
       setOrders(data.orders || []);
       setServiceRequests(data.serviceRequests || []);
 
+      const online: OnlineOrder[] = data.onlineOrders || [];
+      setOnlineOrders(online);
+      // Chime for online orders that arrived since the last poll (not on first load).
+      const pendingIds = online.filter((o) => o.status === "PENDING").map((o) => o.id);
+      if (knownPendingIds.current) {
+        const fresh = online.filter(
+          (o) => o.status === "PENDING" && !knownPendingIds.current!.has(o.id)
+        );
+        if (fresh.length > 0) {
+          playNewOrderChime();
+          notify(
+            `New online ${fresh[0].fulfillmentType === "DELIVERY" ? "delivery" : "pickup"} order ${
+              fresh[0].orderNumber
+            }!`
+          );
+        }
+      }
+      knownPendingIds.current = new Set([...(knownPendingIds.current ?? []), ...pendingIds]);
+
       if (data.categories?.length > 0 && !newItemCategory) {
         setNewItemCategory(data.categories[0].id);
       }
@@ -132,6 +198,15 @@ function DashboardContent() {
         setRocketNo(data.restaurant.paymentConfig?.rocketMerchantNumber || "");
         setBanglaQrId(data.restaurant.paymentConfig?.banglaQrMerchantId || "");
         setSslStoreId(data.restaurant.paymentConfig?.sslcommerzStoreId || "");
+        setPickupEnabled(data.restaurant.pickupEnabled);
+        setDeliveryEnabled(data.restaurant.deliveryEnabled);
+        setOnlinePaused(data.restaurant.onlineOrdersPaused);
+        setDeliveryFee(String(data.restaurant.deliveryFee));
+        setDeliveryMinOrder(String(data.restaurant.deliveryMinOrder));
+        setFreeDeliveryAbove(String(data.restaurant.freeDeliveryAbove));
+        setDeliveryAreaNote(data.restaurant.deliveryAreaNote || "");
+        setPickupEta(String(data.restaurant.pickupEtaMinutes));
+        setDeliveryEta(String(data.restaurant.deliveryEtaMinutes));
       }
     } finally {
       setLoading(false);
@@ -162,6 +237,49 @@ function DashboardContent() {
         .catch(() => {});
     });
   }, [restaurant, tables]);
+
+  // QR for the public pickup/delivery page, for flyers, Facebook and the shop window.
+  const onlineOrderPath = restaurant ? `/r/${restaurant.slug}/order` : "";
+  useEffect(() => {
+    if (!onlineOrderPath) return;
+    QRCode.toDataURL(`${window.location.origin}${onlineOrderPath}`, {
+      width: 280,
+      margin: 2,
+      color: { dark: "#0f172a", light: "#ffffff" },
+    })
+      .then(setOnlineOrderQr)
+      .catch(() => {});
+  }, [onlineOrderPath]);
+
+  const handleOnlineOrderStatus = async (
+    order: OnlineOrder,
+    status: OnlineOrderStatus,
+    rejectionReason?: string
+  ) => {
+    const res = await fetch("/api/online-orders", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ orderId: order.id, status, rejectionReason }),
+    });
+    if (res.ok) {
+      setRejectingId(null);
+      setRejectReason("");
+      notify(`${order.orderNumber} → ${status.replace(/_/g, " ").toLowerCase()}`);
+      fetchDashboardData();
+    } else {
+      await showError(res, "Could not update the online order");
+      fetchDashboardData();
+    }
+  };
+
+  const copyOnlineOrderLink = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}${onlineOrderPath}`);
+      notify("Online order link copied!");
+    } catch {
+      notify("Could not copy. Select the link and copy it manually.");
+    }
+  };
 
   const tableLink = (tableNumber: string) => {
     const tbl = tables.find((t) => t.tableNumber === tableNumber);
@@ -343,6 +461,15 @@ function DashboardContent() {
           serviceChargePercentage: Number(scPct || 5),
           wifiName,
           wifiPassword: wifiPass,
+          pickupEnabled,
+          deliveryEnabled,
+          onlineOrdersPaused: onlinePaused,
+          deliveryFee: Number(deliveryFee || 0),
+          deliveryMinOrder: Number(deliveryMinOrder || 0),
+          freeDeliveryAbove: Number(freeDeliveryAbove || 0),
+          deliveryAreaNote: deliveryAreaNote.trim(),
+          pickupEtaMinutes: Number(pickupEta || 20),
+          deliveryEtaMinutes: Number(deliveryEta || 45),
           paymentConfig: {
             ...restaurant.paymentConfig,
             bkashMerchantNumber: bkashNo,
@@ -385,9 +512,17 @@ function DashboardContent() {
     (s) => s.status === "ACTIVE" || s.status === "BILL_REQUESTED"
   );
   const paidSessions = sessions.filter((s) => s.status === "PAID");
+  const openOnlineOrders = onlineOrders.filter((o) => OPEN_ONLINE_STATUSES.includes(o.status));
+  const newOnlineOrders = onlineOrders.filter((o) => o.status === "PENDING");
+  // Today's online sales: everything not rejected or cancelled.
+  const onlineSales = onlineOrders.filter(
+    (o) => o.status !== "REJECTED" && o.status !== "CANCELLED"
+  );
+  const onlineRevenue = onlineSales.reduce((s, o) => s + o.totalAmount, 0);
   const totalRevenue =
     paidSessions.reduce((s, x) => s + x.paidAmount, 0) +
-    activeSessions.reduce((s, x) => s + x.totalAmount, 0);
+    activeSessions.reduce((s, x) => s + x.totalAmount, 0) +
+    onlineRevenue;
 
   return (
     <div className="min-h-screen bg-slate-100 pb-20">
@@ -458,7 +593,8 @@ function DashboardContent() {
                 ৳{totalRevenue.toLocaleString()}
               </p>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                {paidSessions.length} paid • {activeSessions.length} running tab(s)
+                {paidSessions.length} paid • {activeSessions.length} running tab(s) •{" "}
+                {onlineSales.length} online (৳{onlineRevenue.toLocaleString()})
               </p>
             </div>
 
@@ -504,6 +640,12 @@ function DashboardContent() {
                 icon: ChefHat,
               },
               {
+                id: "ONLINE" as const,
+                label: `Online Orders (${openOnlineOrders.length})`,
+                icon: ShoppingBag,
+                alert: newOnlineOrders.length,
+              },
+              {
                 id: "TABLES" as const,
                 label: `Table QR Codes (${tables.length})`,
                 icon: QrCode,
@@ -523,14 +665,14 @@ function DashboardContent() {
                 label: "BD Payment Gateways & Settings",
                 icon: Settings,
               },
-            ].map((tab) => {
+            ].map((tab: { id: typeof activeTab; label: string; icon: typeof QrCode; alert?: number }) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-2 shrink-0 rounded-xl px-4 py-2.5 text-xs font-extrabold transition ${
+                  className={`relative inline-flex items-center gap-2 shrink-0 rounded-xl px-4 py-2.5 text-xs font-extrabold transition ${
                     active
                       ? "bg-amber-500 text-slate-950 shadow"
                       : "bg-slate-800 text-slate-300 hover:bg-slate-700"
@@ -538,6 +680,11 @@ function DashboardContent() {
                 >
                   <Icon className="h-4 w-4" />
                   <span>{tab.label}</span>
+                  {!!tab.alert && (
+                    <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
+                      {tab.alert} new
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -735,6 +882,346 @@ function DashboardContent() {
                   )}
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TAB: ONLINE PICKUP & DELIVERY ORDERS ==================== */}
+        {activeTab === "ONLINE" && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-8 space-y-4">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">
+                  Online Pickup & Delivery Orders
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Accept new orders, then move them along. Customers see every step live on their phone.
+                </p>
+              </div>
+
+              {(restaurant.onlineOrdersPaused ||
+                (!restaurant.pickupEnabled && !restaurant.deliveryEnabled)) && (
+                <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold">
+                    Online ordering is currently {restaurant.onlineOrdersPaused ? "paused" : "turned off"}.
+                    Customers can browse but not order.
+                  </span>
+                  <button
+                    onClick={() => setActiveTab("SETTINGS")}
+                    className="rounded-lg bg-amber-500 px-3 py-1.5 font-extrabold text-slate-950"
+                  >
+                    Open settings
+                  </button>
+                </div>
+              )}
+
+              {openOnlineOrders.length === 0 ? (
+                <div className="rounded-3xl bg-white p-8 text-center border border-slate-200">
+                  <ShoppingBag className="mx-auto h-10 w-10 text-slate-300" />
+                  <p className="mt-2 text-sm font-bold text-slate-700">No online orders in progress</p>
+                  <p className="text-xs text-slate-500">
+                    Share your order link from the panel on the right to start getting orders.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {openOnlineOrders.map((o) => {
+                    const delivery = o.fulfillmentType === "DELIVERY";
+                    const unpaid = o.paymentStatus !== "PAID";
+                    const minsAgo = Math.max(
+                      0,
+                      Math.round((Date.now() - new Date(o.createdAt).getTime()) / 60000)
+                    );
+                    const borderByStatus: Record<string, string> = {
+                      PENDING: "border-rose-400 ring-2 ring-rose-200",
+                      PREPARING: "border-blue-400",
+                      READY: "border-purple-400",
+                      OUT_FOR_DELIVERY: "border-sky-400",
+                    };
+                    const stopStatus: OnlineOrderStatus =
+                      o.status === "PENDING" ? "REJECTED" : "CANCELLED";
+
+                    return (
+                      <div
+                        key={o.id}
+                        className={`rounded-3xl border-2 bg-white p-4 shadow-sm ${borderByStatus[o.status] || ""}`}
+                      >
+                        <div className="flex items-start justify-between gap-2 border-b pb-2.5">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-extrabold ${
+                                  delivery ? "bg-sky-600 text-white" : "bg-amber-500 text-slate-950"
+                                }`}
+                              >
+                                {delivery ? <Bike className="h-3.5 w-3.5" /> : <Store className="h-3.5 w-3.5" />}
+                                {delivery ? "DELIVERY" : "PICKUP"}
+                              </span>
+                              <span className="text-xs font-extrabold text-slate-900">{o.orderNumber}</span>
+                            </div>
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              {minsAgo === 0 ? "Just now" : `${minsAgo} min ago`}
+                              {o.estimatedReadyAt &&
+                                ` • ETA ${new Date(o.estimatedReadyAt).toLocaleTimeString([], {
+                                  hour: "numeric",
+                                  minute: "2-digit",
+                                })}`}
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                              o.status === "PENDING"
+                                ? "bg-rose-100 text-rose-800 animate-pulse"
+                                : "bg-slate-900/10 text-slate-800"
+                            }`}
+                          >
+                            {o.status === "PENDING" ? "NEW" : o.status.replace(/_/g, " ")}
+                          </span>
+                        </div>
+
+                        <div className="mt-2.5 space-y-1 text-xs">
+                          <p className="font-bold text-slate-900">{o.customerName}</p>
+                          <a
+                            href={`tel:${o.customerPhone}`}
+                            className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
+                          >
+                            <Phone className="h-3 w-3" />
+                            {o.customerPhone}
+                          </a>
+                          {delivery && (
+                            <p className="flex items-start gap-1 text-slate-700">
+                              <MapPin className="mt-0.5 h-3 w-3 shrink-0 text-sky-600" />
+                              <span>
+                                {o.deliveryAddress}
+                                {o.deliveryNote && (
+                                  <span className="block text-slate-500">Rider note: {o.deliveryNote}</span>
+                                )}
+                              </span>
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="mt-2.5 space-y-1 rounded-xl bg-slate-50 p-2.5 text-xs">
+                          {o.items.map((it) => (
+                            <div key={it.id} className="flex justify-between font-medium text-slate-800">
+                              <span>
+                                <strong>{it.quantity}x</strong> {it.name}
+                                {it.spiceLevel ? ` (${it.spiceLevel})` : ""}
+                              </span>
+                              <span className="font-bold">৳{it.price * it.quantity}</span>
+                            </div>
+                          ))}
+                        </div>
+
+                        {o.specialNote && (
+                          <div className="mt-2 rounded-xl bg-amber-100/80 px-3 py-1.5 text-[11px] font-semibold text-amber-900">
+                            Note: &quot;{o.specialNote}&quot;
+                          </div>
+                        )}
+
+                        <div className="mt-2.5 flex items-center justify-between text-xs">
+                          <span
+                            className={`rounded-lg px-2 py-0.5 font-extrabold ${
+                              unpaid ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-800"
+                            }`}
+                          >
+                            {unpaid
+                              ? delivery
+                                ? "Cash on delivery"
+                                : "Pay at counter"
+                              : `Paid • ${o.paymentMethod.replace("_", " ")}`}
+                          </span>
+                          <span className="text-sm font-extrabold text-slate-900">
+                            ৳{o.totalAmount.toLocaleString()}
+                            {o.deliveryFee > 0 && (
+                              <span className="ml-1 text-[10px] font-semibold text-slate-500">
+                                (incl. ৳{o.deliveryFee} delivery)
+                              </span>
+                            )}
+                          </span>
+                        </div>
+
+                        {rejectingId === o.id ? (
+                          <div className="mt-3 space-y-2 border-t pt-3">
+                            <input
+                              type="text"
+                              autoFocus
+                              value={rejectReason}
+                              onChange={(e) => setRejectReason(e.target.value)}
+                              placeholder={
+                                stopStatus === "REJECTED"
+                                  ? "Reason (e.g. Kitchen closing, out of area)"
+                                  : "Reason for cancelling"
+                              }
+                              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                onClick={() =>
+                                  handleOnlineOrderStatus(o, stopStatus, rejectReason.trim() || undefined)
+                                }
+                                className="flex-1 rounded-xl bg-red-600 py-2 text-xs font-bold text-white hover:bg-red-700"
+                              >
+                                Confirm {stopStatus === "REJECTED" ? "Reject" : "Cancel"}
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setRejectingId(null);
+                                  setRejectReason("");
+                                }}
+                                className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700"
+                              >
+                                Back
+                              </button>
+                            </div>
+                            {!unpaid && (
+                              <p className="text-[11px] font-semibold text-amber-700">
+                                This order was paid online. Refund ৳{o.totalAmount} to the customer.
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="mt-3 flex flex-wrap gap-2 border-t pt-3">
+                            {o.status === "PENDING" && (
+                              <button
+                                onClick={() => handleOnlineOrderStatus(o, "PREPARING")}
+                                className="flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 py-2 text-xs font-bold text-white shadow"
+                              >
+                                Accept & Start Cooking ✓
+                              </button>
+                            )}
+                            {o.status === "PREPARING" && (
+                              <button
+                                onClick={() => handleOnlineOrderStatus(o, "READY")}
+                                className="flex-1 rounded-xl bg-purple-600 hover:bg-purple-700 py-2 text-xs font-bold text-white shadow"
+                              >
+                                {delivery ? "Packed, Ready for Rider →" : "Ready for Pickup →"}
+                              </button>
+                            )}
+                            {o.status === "READY" && delivery && (
+                              <button
+                                onClick={() => handleOnlineOrderStatus(o, "OUT_FOR_DELIVERY")}
+                                className="flex-1 rounded-xl bg-sky-600 hover:bg-sky-700 py-2 text-xs font-bold text-white shadow"
+                              >
+                                Send Out for Delivery →
+                              </button>
+                            )}
+                            {((o.status === "READY" && !delivery) || o.status === "OUT_FOR_DELIVERY") && (
+                              <button
+                                onClick={() => handleOnlineOrderStatus(o, "COMPLETED")}
+                                className="flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 py-2 text-xs font-bold text-white shadow"
+                              >
+                                {delivery ? "Delivered" : "Picked Up"}
+                                {unpaid ? ` & ৳${o.totalAmount} Cash Collected ✓` : " ✓"}
+                              </button>
+                            )}
+                            <button
+                              onClick={() => {
+                                setRejectingId(o.id);
+                                setRejectReason("");
+                              }}
+                              className="rounded-xl border border-red-300 px-3 py-2 text-xs font-bold text-red-600 hover:bg-red-50"
+                            >
+                              {o.status === "PENDING" ? "Reject" : "Cancel"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Right: share link + today's finished orders */}
+            <div className="lg:col-span-4 space-y-4">
+              <div className="rounded-3xl bg-white p-5 shadow-sm border border-slate-200">
+                <h3 className="text-sm font-extrabold text-slate-900">Your online order link</h3>
+                <p className="text-[11px] text-slate-500">
+                  Share it on Facebook, WhatsApp or print the QR on flyers and the shop window.
+                </p>
+                <div className="mt-3 flex items-center gap-2">
+                  <code className="flex-1 truncate rounded-lg bg-slate-100 px-2.5 py-2 font-mono text-[11px] text-slate-800">
+                    {typeof window !== "undefined" ? window.location.origin : ""}
+                    {onlineOrderPath}
+                  </code>
+                  <button
+                    onClick={copyOnlineOrderLink}
+                    title="Copy link"
+                    className="rounded-lg border border-slate-300 p-2 text-slate-700 hover:bg-slate-50"
+                  >
+                    <Copy className="h-4 w-4" />
+                  </button>
+                </div>
+                {onlineOrderQr && (
+                  <div className="mt-3 text-center">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={onlineOrderQr} alt="QR code for online ordering" className="mx-auto h-36 w-36" />
+                  </div>
+                )}
+                <div className="mt-3 flex gap-2">
+                  <Link
+                    href={onlineOrderPath}
+                    target="_blank"
+                    className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 py-2.5 text-xs font-bold text-white hover:bg-slate-800"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open order page
+                  </Link>
+                  {onlineOrderQr && (
+                    <a
+                      href={onlineOrderQr}
+                      download={`${restaurant.slug}-online-order-qr.png`}
+                      title="Download QR PNG"
+                      className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="h-4 w-4" />
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-3xl bg-white p-5 shadow-sm border border-slate-200">
+                <h3 className="text-sm font-extrabold text-slate-900">Finished today</h3>
+                {onlineOrders.filter((o) => !OPEN_ONLINE_STATUSES.includes(o.status)).length === 0 ? (
+                  <p className="mt-2 text-xs text-slate-500">Nothing yet.</p>
+                ) : (
+                  <ul className="mt-2 divide-y divide-slate-100 text-xs">
+                    {onlineOrders
+                      .filter((o) => !OPEN_ONLINE_STATUSES.includes(o.status))
+                      .map((o) => {
+                        const refundDue =
+                          (o.status === "REJECTED" || o.status === "CANCELLED") &&
+                          o.paymentStatus === "PAID";
+                        return (
+                          <li key={o.id} className="flex items-center justify-between gap-2 py-2">
+                            <div>
+                              <p className="font-bold text-slate-900">
+                                {o.orderNumber} • {o.customerName}
+                              </p>
+                              <p
+                                className={`text-[11px] font-semibold ${
+                                  o.status === "COMPLETED" ? "text-emerald-700" : "text-red-600"
+                                }`}
+                              >
+                                {o.status}
+                                {o.rejectionReason ? ` — ${o.rejectionReason}` : ""}
+                              </p>
+                              {refundDue && (
+                                <p className="text-[11px] font-extrabold text-amber-700">
+                                  Refund due via {o.paymentMethod.replace("_", " ")} ({o.paymentTrxId})
+                                </p>
+                              )}
+                            </div>
+                            <span className="font-extrabold text-slate-900">
+                              ৳{o.totalAmount.toLocaleString()}
+                            </span>
+                          </li>
+                        );
+                      })}
+                  </ul>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1320,6 +1807,140 @@ function DashboardContent() {
                   onChange={(e) => setWifiPass(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                 />
+              </div>
+            </div>
+
+            {/* Online ordering: pickup & delivery */}
+            <div className="border-t pt-5 space-y-4">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                  <ShoppingBag className="h-4 w-4 text-amber-500" />
+                  Online Ordering (Pickup & Delivery)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Let people outside the restaurant order from{" "}
+                  <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono">/r/{restaurant.slug}/order</code>.
+                  Every order waits for you to accept it.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  {
+                    label: "Pickup / Takeaway",
+                    sub: "Customer collects from the counter",
+                    checked: pickupEnabled,
+                    set: setPickupEnabled,
+                  },
+                  {
+                    label: "Home Delivery",
+                    sub: "You deliver to the customer",
+                    checked: deliveryEnabled,
+                    set: setDeliveryEnabled,
+                  },
+                  {
+                    label: "Pause All Online Orders",
+                    sub: "Busy hours or closed for the day",
+                    checked: onlinePaused,
+                    set: setOnlinePaused,
+                  },
+                ].map((opt) => (
+                  <label
+                    key={opt.label}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-2xl border-2 p-3 transition ${
+                      opt.checked ? "border-slate-900 bg-slate-50" : "border-slate-200"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={opt.checked}
+                      onChange={(e) => opt.set(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span className="block text-xs font-extrabold text-slate-900">{opt.label}</span>
+                      <span className="block text-[11px] text-slate-500">{opt.sub}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Pickup Ready In (min)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={240}
+                    value={pickupEta}
+                    onChange={(e) => setPickupEta(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Delivery Time (min)</label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={300}
+                    value={deliveryEta}
+                    onChange={(e) => setDeliveryEta(e.target.value)}
+                    disabled={!deliveryEnabled}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold disabled:bg-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Delivery Fee (৳)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={deliveryFee}
+                    onChange={(e) => setDeliveryFee(e.target.value)}
+                    disabled={!deliveryEnabled}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold disabled:bg-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Min. Delivery Order (৳)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={deliveryMinOrder}
+                    onChange={(e) => setDeliveryMinOrder(e.target.value)}
+                    disabled={!deliveryEnabled}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold disabled:bg-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Free Delivery Above (৳, 0 = never)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={freeDeliveryAbove}
+                    onChange={(e) => setFreeDeliveryAbove(e.target.value)}
+                    disabled={!deliveryEnabled}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold disabled:bg-slate-100"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Delivery Area (shown to customers)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={deliveryAreaNote}
+                    onChange={(e) => setDeliveryAreaNote(e.target.value)}
+                    disabled={!deliveryEnabled}
+                    placeholder="e.g. We deliver within Banani, Gulshan & Mohakhali"
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
+                  />
+                </div>
               </div>
             </div>
 

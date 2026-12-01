@@ -26,6 +26,17 @@ model Restaurant {
   wifiPassword            String?
   paymentConfig           Json             @default("{}")
   orderSeq                Int              @default(1040)
+  // Online ordering (pickup & delivery) for guests outside the restaurant.
+  pickupEnabled           Boolean          @default(true)
+  deliveryEnabled         Boolean          @default(false)
+  onlineOrdersPaused      Boolean          @default(false)
+  deliveryFee             Float            @default(60)
+  deliveryMinOrder        Float            @default(0)
+  // Delivery is free when the food subtotal reaches this amount. 0 = never free.
+  freeDeliveryAbove       Float            @default(0)
+  deliveryAreaNote        String?
+  pickupEtaMinutes        Int              @default(20)
+  deliveryEtaMinutes      Int              @default(45)
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt
   categories              Category[]
@@ -34,6 +45,7 @@ model Restaurant {
   sessions                TableSession[]
   orders                  Order[]
   serviceRequests         ServiceRequest[]
+  onlineOrders            OnlineOrder[]
 }
 
 model Category {
@@ -159,5 +171,54 @@ model ServiceRequest {
   restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
 
   @@index([restaurantId, status])
+}
+
+/// A pickup or delivery order placed from outside the restaurant (no table involved).
+model OnlineOrder {
+  id               String            @id @default(cuid())
+  orderNumber      String
+  restaurantId     String
+  // Secret given only to the customer who placed the order; required to track or cancel it.
+  trackingToken    String            @unique @default(uuid())
+  fulfillmentType  String            // PICKUP | DELIVERY
+  status           String            @default("PENDING") // PENDING | PREPARING | READY | OUT_FOR_DELIVERY | COMPLETED | REJECTED | CANCELLED
+  customerName     String
+  customerPhone    String
+  deliveryAddress  String?
+  deliveryNote     String?
+  specialNote      String?
+  subtotal         Float
+  vatAmount        Float
+  deliveryFee      Float             @default(0)
+  totalAmount      Float
+  paymentMethod    String            // PaymentMethodType; CASH = pay at counter / cash on delivery
+  paymentStatus    String            @default("UNPAID") // UNPAID | PAID
+  paymentTrxId     String?
+  paidAt           DateTime?
+  rejectionReason  String?
+  estimatedReadyAt DateTime?
+  acceptedAt       DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  restaurant       Restaurant        @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  items            OnlineOrderItem[]
+
+  @@unique([restaurantId, orderNumber])
+  @@index([restaurantId, status])
+  @@index([restaurantId, createdAt])
+  @@index([restaurantId, customerPhone])
+}
+
+model OnlineOrderItem {
+  id            String      @id @default(cuid())
+  onlineOrderId String
+  menuItemId    String
+  name          String
+  price         Float
+  quantity      Int
+  spiceLevel    String?
+  notes         String?
+  onlineOrder   OnlineOrder @relation(fields: [onlineOrderId], references: [id], onDelete: Cascade)
 }
 

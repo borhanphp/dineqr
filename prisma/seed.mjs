@@ -53,7 +53,15 @@ async function main() {
       serviceChargePercentage: 5.0,
       wifiName: "Sultans_Guest_5G",
       wifiPassword: "kacchi2026",
-      orderSeq: 1043,
+      orderSeq: 1045,
+      pickupEnabled: true,
+      deliveryEnabled: true,
+      deliveryFee: 60,
+      deliveryMinOrder: 300,
+      freeDeliveryAbove: 1500,
+      deliveryAreaNote: "We deliver within Banani, Gulshan, Mohakhali & Niketan.",
+      pickupEtaMinutes: 20,
+      deliveryEtaMinutes: 45,
       paymentConfig: {
         bkashEnabled: true,
         bkashMerchantNumber: "01711-987654",
@@ -355,9 +363,67 @@ async function main() {
     },
   });
 
+  // Online pickup & delivery orders: one new (waiting to be accepted), one cooking.
+  await prisma.onlineOrder.create({
+    data: {
+      id: "online-demo-1",
+      orderNumber: "DL-1044",
+      restaurantId,
+      fulfillmentType: "DELIVERY",
+      status: "PENDING",
+      customerName: "Farhana Rahman",
+      customerPhone: "01911223344",
+      deliveryAddress: "House 7, Road 2, Block F, Banani, Dhaka",
+      deliveryNote: "4th floor, please call on arrival",
+      subtotal: 870,
+      vatAmount: 44,
+      deliveryFee: 60,
+      totalAmount: 974,
+      paymentMethod: "CASH",
+      createdAt: minutesAgo(2),
+      items: {
+        create: [
+          { menuItemId: "item-1", name: "Basmati Shahi Mutton Kacchi (Single)", price: 480, quantity: 1, spiceLevel: "Medium" },
+          { menuItemId: "item-4", name: "Peshawari Beef Seekh Kebab", price: 390, quantity: 1, spiceLevel: "Naga Spicy" },
+        ],
+      },
+    },
+  });
+
+  await prisma.onlineOrder.create({
+    data: {
+      id: "online-demo-2",
+      orderNumber: "PU-1045",
+      restaurantId,
+      fulfillmentType: "PICKUP",
+      status: "PREPARING",
+      customerName: "Arif Hossain",
+      customerPhone: "01556677889",
+      specialNote: "Pack the borhani separately",
+      subtotal: 735,
+      vatAmount: 37,
+      totalAmount: 772,
+      paymentMethod: "BKASH",
+      paymentStatus: "PAID",
+      paymentTrxId: "BKSDEMO12345",
+      paidAt: minutesAgo(12),
+      acceptedAt: minutesAgo(10),
+      estimatedReadyAt: minutesAgo(-10),
+      createdAt: minutesAgo(12),
+      items: {
+        create: [
+          { menuItemId: "item-5", name: "Creamy Chicken Malai Tikka (6 pcs)", price: 420, quantity: 1, spiceLevel: "Mild" },
+          { menuItemId: "item-8", name: "Signature Mint Spiced Borhani", price: 110, quantity: 2, spiceLevel: "Regular" },
+          { menuItemId: "item-7", name: "Butter Garlic Tandoori Naan", price: 95, quantity: 1, spiceLevel: "Regular" },
+        ],
+      },
+    },
+  });
+
   console.log(`Seeded ${restaurant.name}`);
   console.log("  Dashboard login: admin@sultanslounge.bd / demo1234");
   console.log("  Demo table URL:  /r/sultans-lounge/table/T1?k=sultans-demo-t1");
+  console.log("  Online orders:   /r/sultans-lounge/order");
 }
 
 main()

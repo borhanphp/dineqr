@@ -32,6 +32,24 @@ A full-stack **Next.js (App Router) + TypeScript + Tailwind CSS + PostgreSQL (Pr
 - **Waiter Service Bell Queue**: Acknowledge and resolve live customer requests from tables.
 - **Payment Gateway & Tax Settings**: Configure bKash, Nagad, Rocket, Bangla QR, SSLCommerz credentials, VAT %, Service Charge %, and Guest Wi-Fi.
 
+### 3. Online Pickup & Delivery (`/r/[slug]/order`)
+People outside the restaurant can order without scanning a table QR code.
+- **Storefront** (`/r/<slug>/order`): choose **Pickup** or **Delivery**, browse the menu, check out
+  with name, phone and (for delivery) address. Pay **cash** (at the counter / on delivery) or
+  **online** with the same bKash / Nagad / Bangla QR / card checkout as tables.
+- **Live tracking** (`/r/<slug>/order/<id>?t=<token>`): Placed → Cooking → Ready → (On the way) →
+  Done, with ETA. Customers can cancel while the order is still waiting for acceptance. Recent
+  orders and checkout details are remembered on the customer's device.
+- **Dashboard → Online Orders**: every order must be **accepted** (or rejected with a reason) before
+  cooking. A chime and a "new" badge flag new orders. Staff then mark Ready → Out for delivery →
+  Delivered / Picked up; completing a cash order records the cash as collected. Rejected orders
+  that were paid online are flagged **Refund due**. Shareable order link and printable QR included.
+- **Dashboard → Settings → Online Ordering**: turn Pickup (on by default) and Delivery (off by
+  default) on or off, pause all online orders, and set ETAs, delivery fee, minimum delivery order,
+  free-delivery threshold and the delivery area shown to customers.
+- Pricing: food subtotal + VAT + delivery fee. No service charge or tip on online orders. Online
+  and table orders share one order sequence (`ORD-1046`, `PU-1047`, `DL-1048`).
+
 ---
 
 ## Getting Started
@@ -67,6 +85,7 @@ A full-stack **Next.js (App Router) + TypeScript + Tailwind CSS + PostgreSQL (Pr
 ### Demo
 - Dashboard: `/register?mode=login` with **admin@sultanslounge.bd / demo1234**
 - Customer table: `/r/sultans-lounge/table/T1?k=sultans-demo-t1`
+- Online pickup & delivery: `/r/sultans-lounge/order` (the demo has delivery enabled and two sample online orders)
 
 ---
 
@@ -81,6 +100,10 @@ A full-stack **Next.js (App Router) + TypeScript + Tailwind CSS + PostgreSQL (Pr
   you think its code has leaked.
 - **Prices are computed on the server** from the menu. The client only sends item ids and quantities.
 - **Cash** requested by a guest flags the table for a waiter; only staff can mark a tab as paid.
+- **Online orders** have no table token, so they are protected differently: rate limits per IP and
+  per phone number, at most 3 unfinished orders per phone per restaurant, and every order needs
+  staff to accept it before cooking. Each order gets a secret tracking token; without it nobody can
+  see the customer's address or phone.
 - Login, registration, ordering, the waiter bell and payments are rate-limited (in memory, per
   server process).
 

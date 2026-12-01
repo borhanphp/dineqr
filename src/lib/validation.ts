@@ -64,6 +64,16 @@ export const settingsSchema = z.object({
   serviceChargePercentage: z.number().min(0).max(100).optional(),
   wifiName: trimmed(64).optional(),
   wifiPassword: trimmed(64).optional(),
+  // Online ordering (pickup & delivery)
+  pickupEnabled: z.boolean().optional(),
+  deliveryEnabled: z.boolean().optional(),
+  onlineOrdersPaused: z.boolean().optional(),
+  deliveryFee: money.max(10_000).optional(),
+  deliveryMinOrder: money.max(100_000).optional(),
+  freeDeliveryAbove: money.max(1_000_000).optional(),
+  deliveryAreaNote: trimmed(300).optional(),
+  pickupEtaMinutes: z.number().int().min(5).max(240).optional(),
+  deliveryEtaMinutes: z.number().int().min(10).max(300).optional(),
   paymentConfig: z
     .object({
       bkashEnabled: z.boolean(),
@@ -165,6 +175,63 @@ export const serviceRequestCreateSchema = z.object({
 export const serviceRequestStatusSchema = z.object({
   requestId: z.string().min(1),
   status: z.enum(["PENDING", "ACKNOWLEDGED", "RESOLVED"]),
+});
+
+// ---------- Online ordering: pickup & delivery (public, no table token) ----------
+export const FULFILLMENT_TYPES = ["PICKUP", "DELIVERY"] as const;
+
+export const ONLINE_ORDER_STATUSES = [
+  "PENDING",
+  "PREPARING",
+  "READY",
+  "OUT_FOR_DELIVERY",
+  "COMPLETED",
+  "REJECTED",
+  "CANCELLED",
+] as const;
+
+const orderLines = z
+  .array(
+    z.object({
+      menuItemId: z.string().min(1),
+      quantity: z.number().int().min(1).max(50),
+      spiceLevel: trimmed(20).optional(),
+      notes: trimmed(200).optional(),
+    })
+  )
+  .min(1, "Add at least one dish")
+  .max(50);
+
+export const onlineOrderSchema = z
+  .object({
+    slug: z.string().trim().min(1).max(80),
+    fulfillmentType: z.enum(FULFILLMENT_TYPES),
+    customerName: trimmed(60).min(2, "Please enter your name"),
+    customerPhone: phone,
+    deliveryAddress: trimmed(300).optional(),
+    deliveryNote: trimmed(200).optional(),
+    specialNote: trimmed(300).optional(),
+    paymentMethod: z.enum(PAYMENT_METHODS),
+    items: orderLines,
+  })
+  .refine(
+    (v) => v.fulfillmentType !== "DELIVERY" || (v.deliveryAddress?.length ?? 0) >= 8,
+    { message: "Please enter your full delivery address", path: ["deliveryAddress"] }
+  );
+
+export const onlineOrderStatusSchema = z.object({
+  orderId: z.string().min(1),
+  status: z.enum(ONLINE_ORDER_STATUSES),
+  rejectionReason: trimmed(200).optional(),
+  /** Minutes until ready (pickup) or delivered (delivery). Only used when accepting. */
+  etaMinutes: z.number().int().min(5).max(300).optional(),
+});
+
+const trackingToken = z.string().trim().min(8).max(100);
+
+export const onlineOrderCancelSchema = z.object({
+  orderId: z.string().min(1),
+  token: trackingToken,
 });
 
 /** A guest pays via tableToken; staff settle a tab via sessionId. */

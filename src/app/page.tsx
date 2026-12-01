@@ -6,6 +6,8 @@ import QRCode from "qrcode";
 import {
   ArrowRight,
   BellRing,
+  Bike,
+  ShoppingBag,
   Building2,
   CheckCircle2,
   ChefHat,
@@ -237,6 +239,14 @@ export default function HomePage() {
               >
                 <Building2 className="h-5 w-5 text-amber-400" />
                 Register your restaurant
+              </Link>
+              <Link
+                href="/r/sultans-lounge/order"
+                className="inline-flex items-center gap-1.5 px-2 py-4 text-sm font-bold text-sky-300 transition hover:text-sky-200"
+              >
+                <Bike className="h-4 w-4" />
+                Order pickup or delivery
+                <ArrowRight className="h-3.5 w-3.5" />
               </Link>
               <Link
                 href="/dashboard"
@@ -637,16 +647,26 @@ export default function HomePage() {
                 </div>
 
                 <div className="flex gap-2 border-t border-white/[0.08] pt-4">
-                  <Link
-                    href={
-                      rest.slug === "sultans-lounge"
-                        ? demoTablePath("T1")
-                        : `/r/${rest.slug}/table/T1`
-                    }
-                    className="flex-1 rounded-xl bg-amber-400 py-2.5 text-center text-xs font-extrabold text-slate-950 transition hover:bg-amber-300"
-                  >
-                    View menu
-                  </Link>
+                  {(rest.pickupEnabled || rest.deliveryEnabled) && !rest.onlineOrdersPaused ? (
+                    <Link
+                      href={`/r/${rest.slug}/order`}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-400 py-2.5 text-center text-xs font-extrabold text-slate-950 transition hover:bg-amber-300"
+                    >
+                      {rest.deliveryEnabled ? <Bike className="h-3.5 w-3.5" /> : <ShoppingBag className="h-3.5 w-3.5" />}
+                      {rest.deliveryEnabled ? "Order delivery / pickup" : "Order for pickup"}
+                    </Link>
+                  ) : (
+                    <Link
+                      href={
+                        rest.slug === "sultans-lounge"
+                          ? demoTablePath("T1")
+                          : `/r/${rest.slug}/table/T1`
+                      }
+                      className="flex-1 rounded-xl bg-amber-400 py-2.5 text-center text-xs font-extrabold text-slate-950 transition hover:bg-amber-300"
+                    >
+                      View menu
+                    </Link>
+                  )}
                   <Link
                     href="/register?mode=login"
                     className="flex-1 rounded-xl bg-white/[0.07] py-2.5 text-center text-xs font-bold text-white transition hover:bg-white/[0.12]"

@@ -56,6 +56,67 @@ export interface Restaurant {
   wifiPassword?: string;
   paymentConfig: PaymentGatewayConfig;
   createdAt: string;
+  // Online ordering (pickup & delivery)
+  pickupEnabled: boolean;
+  deliveryEnabled: boolean;
+  onlineOrdersPaused: boolean;
+  deliveryFee: number;
+  deliveryMinOrder: number;
+  /** Delivery is free when the food subtotal reaches this amount. 0 = never free. */
+  freeDeliveryAbove: number;
+  deliveryAreaNote?: string | null;
+  pickupEtaMinutes: number;
+  deliveryEtaMinutes: number;
+}
+
+export type FulfillmentType = "PICKUP" | "DELIVERY";
+
+export type OnlineOrderStatus =
+  | "PENDING"
+  | "PREPARING"
+  | "READY"
+  | "OUT_FOR_DELIVERY"
+  | "COMPLETED"
+  | "REJECTED"
+  | "CANCELLED";
+
+export interface OnlineOrderItem {
+  id: string;
+  onlineOrderId: string;
+  menuItemId: string;
+  name: string;
+  price: number;
+  quantity: number;
+  spiceLevel?: string | null;
+  notes?: string | null;
+}
+
+export interface OnlineOrder {
+  id: string;
+  orderNumber: string;
+  restaurantId: string;
+  fulfillmentType: FulfillmentType;
+  status: OnlineOrderStatus;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress?: string | null;
+  deliveryNote?: string | null;
+  specialNote?: string | null;
+  subtotal: number;
+  vatAmount: number;
+  deliveryFee: number;
+  totalAmount: number;
+  paymentMethod: PaymentMethodType;
+  paymentStatus: "UNPAID" | "PAID";
+  paymentTrxId?: string | null;
+  paidAt?: string | null;
+  rejectionReason?: string | null;
+  estimatedReadyAt?: string | null;
+  acceptedAt?: string | null;
+  completedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: OnlineOrderItem[];
 }
 
 export interface Category {
